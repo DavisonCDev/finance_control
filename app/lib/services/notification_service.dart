@@ -15,6 +15,10 @@ class NotificationService {
   /// Contador de não lidas para o badge do sino.
   static final unreadCount = ValueNotifier<int>(0);
 
+  /// Chamado quando o usuário toca numa notificação do sistema.
+  /// Recebe o payload (`txn:<id>` ou outro) — configurado pelo main.
+  static Future<void> Function(String? payload)? onPayload;
+
   static Timer? _pollTimer;
   static int _lastUnread = -1;
   static bool _initialized = false;
@@ -45,7 +49,10 @@ class NotificationService {
     );
 
     try {
-      await _plugin.initialize(settings: settings);
+      await _plugin.initialize(
+        settings: settings,
+        onDidReceiveNotificationResponse: (res) => onPayload?.call(res.payload),
+      );
       // Android 13+: permissão em tempo de execução.
       await _plugin
           .resolvePlatformSpecificImplementation<
@@ -58,6 +65,11 @@ class NotificationService {
           .resolvePlatformSpecificImplementation<
               FlutterLocalNotificationsWindows>()
           ?.getNotificationAppLaunchDetails();
+      // App aberto pelo toque numa notificação (estado terminado).
+      final launch = await _plugin.getNotificationAppLaunchDetails();
+      if (launch?.notificationResponse != null) {
+        onPayload?.call(launch!.notificationResponse!.payload);
+      }
     } catch (_) {
       // Plataforma sem suporte: apenas o badge/in-app funcionam.
     }
@@ -104,20 +116,29 @@ class NotificationService {
       final data = ApiService.decode(res);
       final list = data is Map ? (data['notifications'] as List? ?? []) : [];
       for (final n in list) {
+        final payload = n['entity'] == 'transaction' && n['entity_id'] != null
+            ? 'txn:${n['entity_id']}'
+            : 'notif:${n['id']}';
         await showNow(
           '${n['title'] ?? 'Notificação'}',
           '${n['message'] ?? ''}',
+          payload: payload,
         );
       }
     } catch (_) {}
   }
 
-  static Future<void> showNow(String title, String body) async {
+  static Future<void> showNow(
+    String title,
+    String body, {
+    String? payload,
+  }) async {
     try {
       await _plugin.show(
         id: DateTime.now().millisecondsSinceEpoch ~/ 1000,
         title: title,
         body: body,
+        payload: payload,
         notificationDetails: const NotificationDetails(
           android: AndroidNotificationDetails(
             'finance_events',
@@ -147,6 +168,7 @@ class NotificationService {
         id: _reminderId(transactionId),
         title: title,
         body: body,
+        payload: 'txn:$transactionId',
         scheduledDate: tz.TZDateTime.from(when, tz.local),
         notificationDetails: const NotificationDetails(
           android: AndroidNotificationDetails(

@@ -4,17 +4,58 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:system_theme/system_theme.dart';
 
+import 'models/transaction.dart';
 import 'screens/login_screen.dart';
 import 'screens/main_screen.dart';
+import 'screens/new_transaction_screen.dart';
+import 'screens/notifications_screen.dart';
 import 'services/api_service.dart';
 import 'services/notification_service.dart';
 
 const _fallbackSeed = Color(0xFF5B9BD5);
 
+final navigatorKey = GlobalKey<NavigatorState>();
+
+/// Toque numa notificação do sistema: `txn:<id>` abre a transação;
+/// qualquer outro caso abre a central de notificações.
+Future<void> _handleNotificationPayload(String? payload) async {
+  var nav = navigatorKey.currentState;
+  if (nav == null) {
+    // App ainda subindo (aberto pela notificação): espera a splash.
+    await Future.delayed(const Duration(seconds: 3));
+    nav = navigatorKey.currentState;
+  }
+  if (nav == null) return;
+  if (payload != null && payload.startsWith('txn:')) {
+    final id = int.tryParse(payload.substring(4));
+    if (id != null) {
+      try {
+        final res = await ApiService.get('/transactions/$id');
+        if (res.statusCode == 200) {
+          final data = ApiService.decode(res);
+          if (data is Map<String, dynamic>) {
+            final t = Transaction.fromJson(data);
+            await nav.push(
+              MaterialPageRoute(
+                builder: (_) => NewTransactionScreen(transactionToEdit: t),
+              ),
+            );
+            return;
+          }
+        }
+      } catch (_) {}
+    }
+  }
+  await nav.push(
+    MaterialPageRoute(builder: (_) => const NotificationsScreen()),
+  );
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await initializeDateFormatting('pt_BR');
   await ApiService.initBaseUrl();
+  NotificationService.onPayload = _handleNotificationPayload;
   await NotificationService.init();
 
   SystemTheme.fallbackColor = _fallbackSeed;
@@ -73,6 +114,7 @@ class FinanceControlApp extends StatelessWidget {
 
             return MaterialApp(
               title: 'Finance Control',
+              navigatorKey: navigatorKey,
               debugShowCheckedModeBanner: false,
               locale: const Locale('pt', 'BR'),
               supportedLocales: const [Locale('pt', 'BR'), Locale('en')],
