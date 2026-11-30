@@ -14,6 +14,7 @@ const { generateDue } = require('../services/recurringGen');
 const { applyRules } = require('../lib/rules');
 const gamification = require('../lib/gamification');
 const dates = require('../lib/dates');
+const { notify } = require('../lib/notify');
 
 const router = express.Router();
 router.use(authenticate);
@@ -36,6 +37,28 @@ function parseBool(value, fallback = undefined) {
 
 function splitTags(value) {
   return value ? String(value).split(',') : [];
+}
+
+function brl(v) {
+  return Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+}
+
+const TXN_VERB = { income: 'Receita', expense: 'Despesa', transfer: 'Transferência', adjustment: 'Ajuste' };
+
+function txnMessage(tx) {
+  const where = tx.account_name || tx.card_name || '';
+  const desc = tx.description || 'Lançamento';
+  return `${desc} — ${brl(tx.amount)}${where ? ` em ${where}` : ''}`;
+}
+
+function notifyTxn(userId, action, tx) {
+  const title = action === 'create'
+    ? `${TXN_VERB[tx.type] || 'Lançamento'} registrada`
+    : action === 'update' ? 'Lançamento atualizado' : 'Lançamento excluído';
+  return notify({
+    userId, type: 'system', title, message: txnMessage(tx),
+    entity: 'transaction', entityId: tx.id,
+  }).catch(err => console.error('notify tx:', err.message));
 }
 
 function serialize(row) {
@@ -472,6 +495,7 @@ router.post('/', asyncHandler(async (req, res) => {
   Promise.all([
     gamification.registerActivity(req.userId, transaction.date),
     gamification.checkTransactionAchievements(req.userId),
+    notifyTxn(req.userId, 'create', transaction),
     audit(req.userId, 'transaction', transaction.id, 'create', { applied_rules: ruled.appliedRuleIds }),
     transaction.family_id
       ? familyActivity({
@@ -510,6 +534,11 @@ router.put('/:id', asyncHandler(async (req, res) => {
     'classification', 'pc_reference', 'item',
   ]) {
     if (body[field] !== undefined) payload[field] = body[field];
+  }
+  if (body.reminder_at !== undefined) {
+    payload.reminder_at = body.reminder_at
+      ? String(body.reminder_at).replace('T', ' ').slice(0, 19)
+      : null;
   }
   const tagIds = body.tagIds || body.tag_ids;
   if (Array.isArray(tagIds)) payload.tagIds = tagIds.map(Number).filter(Boolean);
@@ -591,16 +620,20 @@ router.put('/:id', asyncHandler(async (req, res) => {
   });
 
   res.json(serialize(transaction));
-  audit(req.userId, 'transaction', transaction.id, 'update', { before: existing[0], changes: payload })
-    .catch(err => console.error('post-commit tx:', err.message));
+  Promise.all([
+    notifyTxn(req.userId, 'update', transaction),
+    audit(req.userId, 'transaction', transaction.id, 'update', { before: existing[0], changes: payload }),
+  ]).catch(err => console.error('post-commit tx:', err.message));
 }));
 
 // DELETE /:id — remove e reverte os efeitos.
 router.delete('/:id', asyncHandler(async (req, res) => {
   const removed = await withTransaction(conn => ledger.deleteTransaction(conn, req.userId, req.params.id));
   res.json({ message: 'Lançamento excluído.', id: removed.id });
-  audit(req.userId, 'transaction', removed.id, 'delete', removed)
-    .catch(err => console.error('post-commit tx:', err.message));
+  Promise.all([
+    notifyTxn(req.userId, 'delete', removed),
+    audit(req.userId, 'transaction', removed.id, 'delete', removed),
+  ]).catch(err => console.error('post-commit tx:', err.message));
 }));
 
 // --- Helpers -----------------------------------------------------------------
@@ -669,6 +702,8 @@ function buildPayload(body = {}, req) {
     classification: body.classification || null,
     pc_reference: body.pc_reference || null,
     item: body.item || null,
+    // Lembrete agendado: datetime 'YYYY-MM-DD HH:MM' ou null para remover.
+    reminder_at: body.reminder_at ? String(body.reminder_at).replace('T', ' ').slice(0, 19) : null,
   };
 }
 

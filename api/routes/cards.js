@@ -252,6 +252,12 @@ router.post('/invoices/:invoiceId/pay', asyncHandler(async (req, res) => {
 
   await audit(req.userId, 'card_invoice', Number(req.params.invoiceId), 'update', { pago: payload.amount_paid });
   res.status(201).json({ message: 'Pagamento de fatura registrado.', ...payload });
+  notify({
+    userId: req.userId, type: 'system',
+    title: 'Fatura paga',
+    message: `${payload.transaction.description} — ${Number(payload.amount_paid).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}`,
+    entity: 'card_invoice', entityId: Number(req.params.invoiceId),
+  }).catch(err => console.error('notify invoice pay:', err.message));
 }));
 
 router.post('/invoices/:invoiceId/close', asyncHandler(async (req, res) => {
@@ -531,7 +537,7 @@ router.post('/:id/purchases', asyncHandler(async (req, res) => {
     amount, date, time = null, category_id = null, description = null, notes = null, family_id = null,
     accrual_date = null, payment_date = null, is_paid = false,
     payment_method = 'CREDIT_CARD', cost_center_id = null, contact_id = null,
-    classification = null, pc_reference = null, item = null,
+    classification = null, pc_reference = null, item = null, reminder_at = null,
   } = req.body;
   const count = Number(req.body.installments || 1);
 
@@ -543,6 +549,7 @@ router.post('/:id/purchases', asyncHandler(async (req, res) => {
   const extra = {
     accrual_date, payment_date, is_paid, payment_method,
     cost_center_id, contact_id, classification, pc_reference, item,
+    reminder_at: reminder_at ? String(reminder_at).replace('T', ' ').slice(0, 19) : null,
   };
 
   const result = await withTransaction(async conn => {
@@ -613,6 +620,13 @@ router.post('/:id/purchases', asyncHandler(async (req, res) => {
     message: count > 1 ? `Compra parcelada em ${count}x lançada no cartão.` : 'Compra lançada no cartão.',
     ...result,
   });
+  const money = Number(amount).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  notify({
+    userId: req.userId, type: 'system',
+    title: 'Compra no cartão registrada',
+    message: `${description || 'Compra'} — ${money} em ${card.name}${count > 1 ? ` (${count}x)` : ''}`,
+    entity: 'credit_card', entityId: card.id,
+  }).catch(err => console.error('notify card purchase:', err.message));
 }));
 
 // DELETE /installments/:installmentId — apaga o parcelamento inteiro: as

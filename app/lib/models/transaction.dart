@@ -17,6 +17,7 @@ class Transaction {
   final String? time;
   final DateTime? accrualDate;
   final DateTime? paymentDate;
+  final DateTime? reminderAt;
   final bool isPaid;
   final String paymentMethod;
   final String? description;
@@ -51,6 +52,7 @@ class Transaction {
     this.time,
     this.accrualDate,
     this.paymentDate,
+    this.reminderAt,
     this.isPaid = true,
     this.paymentMethod = 'OTHER',
     this.description,
@@ -90,6 +92,9 @@ class Transaction {
           : null,
       paymentDate: json['payment_date'] != null
           ? DateTime.parse(json['payment_date'])
+          : null,
+      reminderAt: json['reminder_at'] != null
+          ? DateTime.parse('${json['reminder_at']}'.replaceFirst(' ', 'T'))
           : null,
       isPaid: json['is_paid'] == 1 || json['is_paid'] == true,
       paymentMethod: json['payment_method'] ?? 'OTHER',

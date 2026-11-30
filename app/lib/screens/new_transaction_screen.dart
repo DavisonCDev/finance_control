@@ -5,6 +5,7 @@ import '../models/category.dart';
 import '../models/card.dart' as models;
 import '../models/transaction.dart';
 import '../services/api_service.dart';
+import '../services/notification_service.dart';
 import '../utils/icon_map.dart';
 import '../utils/money_parser.dart';
 import '../utils/formatters.dart';
@@ -56,6 +57,7 @@ class _NewTransactionScreenState extends State<NewTransactionScreen> {
   final installmentsController = TextEditingController(text: '1');
   DateTime date = DateTime.now();
   TimeOfDay time = TimeOfDay.now();
+  DateTime? reminderAt;
   // Sem marcacao: captura data/hora do momento do salvamento.
   bool manualDateTime = false;
   // Recorrencia exige data escolhida manualmente.
@@ -87,6 +89,7 @@ class _NewTransactionScreenState extends State<NewTransactionScreen> {
       descriptionController.text = t.description ?? '';
       date = t.date;
       if (t.timeOfDay != null) time = t.timeOfDay!;
+      reminderAt = t.reminderAt;
       isPaid = t.isPaid;
     }
     _load();
@@ -186,7 +189,7 @@ class _NewTransactionScreenState extends State<NewTransactionScreen> {
     final timeStr =
         '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}:00';
 
-    http.Response res;
+    http.Response? res;
     if (isEditing) {
       final body = <String, dynamic>{
         'type': type,
@@ -210,10 +213,58 @@ class _NewTransactionScreenState extends State<NewTransactionScreen> {
           body['transfer_account_id'] = selectedTransferAccountId;
         }
       }
-      // Compra parcelada: pergunta se a edicao vale so para esta parcela
-      // ou para todas as parcelas do plano.
+      // Compra parcelada ou recorrencia futura: pergunta o alcance da edicao.
       final tx = widget.transactionToEdit!;
-      if (tx.installmentId != null) {
+      var cascadeDone = false;
+      if (tx.recurringId != null && _isFutureDate(tx.date)) {
+        final scope = await showDialog<String>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Editar recorrência'),
+            content: const Text(
+              'Este lançamento faz parte de uma recorrência. Aplicar a '
+              'edição somente nesta ou nesta e em todas as futuras?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancelar'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context, 'future'),
+                child: const Text('Esta e futuras'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, 'one'),
+                child: const Text('Somente esta'),
+              ),
+            ],
+          ),
+        );
+        if (scope == null) {
+          if (mounted) setState(() => saving = false);
+          return;
+        }
+        if (scope == 'future') {
+          // A cascata no backend regera as ocorrencias pendentes com os
+          // novos valores — inclusive a que esta sendo editada.
+          res = await ApiService.put('/recurring/${tx.recurringId}', {
+            'account_id': selectedCardId == null ? selectedAccountId : null,
+            'card_id': selectedCardId,
+            'category_id': selectedCategoryId,
+            'type': type,
+            'amount': amount,
+            'description': descriptionController.text,
+            'from_date': tx.date.toIso8601String().substring(0, 10),
+          });
+          cascadeDone = true;
+        }
+      }
+      if (!cascadeDone && tx.installmentId != null) {
+        if (!mounted) {
+          setState(() => saving = false);
+          return;
+        }
         final scope = await showDialog<String>(
           context: context,
           builder: (context) => AlertDialog(
@@ -244,8 +295,11 @@ class _NewTransactionScreenState extends State<NewTransactionScreen> {
         }
         if (scope == 'all') body['apply_to_installment'] = true;
       }
-      res = await ApiService.put(
-          '/transactions/${widget.transactionToEdit!.id}', body);
+      if (!cascadeDone) {
+        body['reminder_at'] = _reminderIso();
+        res = await ApiService.put(
+            '/transactions/${widget.transactionToEdit!.id}', body);
+      }
     } else if (isRecurring && type != 'transfer') {
       // Despesa/receita recorrente: o backend gera as transacoes e a previsao.
       res = await ApiService.post('/recurring', {
@@ -269,6 +323,7 @@ class _NewTransactionScreenState extends State<NewTransactionScreen> {
         'description': descriptionController.text,
         'installments':
             payInstallments ? (int.tryParse(installmentsController.text) ?? 1) : 1,
+        if (reminderAt != null) 'reminder_at': _reminderIso(),
       });
     } else {
       res = await ApiService.post('/transactions', {
@@ -282,15 +337,41 @@ class _NewTransactionScreenState extends State<NewTransactionScreen> {
         'time': timeStr,
         'description': descriptionController.text,
         'is_paid': isPaid,
+        if (reminderAt != null) 'reminder_at': _reminderIso(),
       });
     }
 
     if (!mounted) return;
     setState(() => saving = false);
-    if (res.statusCode == 200 || res.statusCode == 201) {
+    if (res != null && (res.statusCode == 200 || res.statusCode == 201)) {
+      // A notificacao do sistema chega pela criacao no servidor; o refresh
+      // ja dispara o toast imediato e atualiza o badge.
+      NotificationService.refreshNow();
+      // Lembrete local: dispara mesmo com o app fechado (Android/iOS).
+      final txId = isEditing
+          ? widget.transactionToEdit!.id
+          : _responseTxnId(res);
+      if (txId != null) {
+        if (reminderAt != null) {
+          final verb = switch (type) {
+            'income' => 'Receita',
+            'transfer' => 'Transferência',
+            _ => 'Despesa',
+          };
+          NotificationService.scheduleReminder(
+            transactionId: txId,
+            title:
+                'Lembrete: ${descriptionController.text.isEmpty ? 'Lançamento' : descriptionController.text}',
+            body: '$verb de ${fmtMoney(amount)} em $dateStr',
+            when: reminderAt!,
+          );
+        } else {
+          NotificationService.cancelReminder(txId);
+        }
+      }
       Navigator.pop(context, true);
     } else {
-      final data = ApiService.decode(res);
+      final data = res == null ? null : ApiService.decode(res);
       final msg = data is Map ? (data['error'] ?? data['message'] ?? 'Erro') : 'Erro ao salvar';
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('$msg')));
@@ -389,6 +470,75 @@ class _NewTransactionScreenState extends State<NewTransactionScreen> {
             });
           }
         },
+      );
+
+  bool _isFutureDate(DateTime d) {
+    final now = DateTime.now();
+    return DateTime(d.year, d.month, d.day)
+        .isAfter(DateTime(now.year, now.month, now.day));
+  }
+
+  String? _reminderIso() =>
+      reminderAt?.toIso8601String().substring(0, 16);
+
+  int? _responseTxnId(http.Response res) {
+    try {
+      final data = ApiService.decode(res);
+      if (data is Map) {
+        if (data['id'] != null) return data['id'] as int;
+        final tx = data['transaction'];
+        if (tx is Map && tx['id'] != null) return tx['id'] as int;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  bool get _showReminderTile {
+    // Recorrencia em criacao nao aceita lembrete (a serie inteira geraria).
+    if (!isEditing && isRecurring) return false;
+    if (reminderAt != null) return true;
+    return _isFutureDate(date);
+  }
+
+  Future<void> _pickReminder() async {
+    final pickedDate = await showDatePicker(
+      context: context,
+      initialDate: reminderAt ?? date,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2035),
+    );
+    if (pickedDate == null || !mounted) return;
+    final pickedTime = await showTimePicker(
+      context: context,
+      initialTime: reminderAt != null
+          ? TimeOfDay.fromDateTime(reminderAt!)
+          : const TimeOfDay(hour: 9, minute: 0),
+    );
+    if (pickedTime == null) return;
+    setState(() {
+      reminderAt = DateTime(
+        pickedDate.year, pickedDate.month, pickedDate.day,
+        pickedTime.hour, pickedTime.minute,
+      );
+    });
+  }
+
+  Widget _reminderTile() => ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.notifications_active_outlined),
+        title: const Text('Lembrete'),
+        subtitle: Text(
+          reminderAt == null
+              ? 'Toque para ser notificado neste lançamento'
+              : '${fmtDate(reminderAt!)} às ${reminderAt!.hour.toString().padLeft(2, '0')}:${reminderAt!.minute.toString().padLeft(2, '0')}',
+        ),
+        trailing: reminderAt == null
+            ? const Icon(Icons.add_alert_outlined)
+            : IconButton(
+                icon: const Icon(Icons.close),
+                onPressed: () => setState(() => reminderAt = null),
+              ),
+        onTap: _pickReminder,
       );
 
   Widget _timeTile() => ListTile(
@@ -547,6 +697,7 @@ class _NewTransactionScreenState extends State<NewTransactionScreen> {
                       ],
                     ],
                     const SizedBox(height: 8),
+                    if (_showReminderTile) _reminderTile(),
                     if (selectedCardId == null)
                       DropdownButtonFormField<int>(
                         initialValue: selectedAccountId,

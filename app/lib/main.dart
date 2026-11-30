@@ -7,6 +7,7 @@ import 'package:system_theme/system_theme.dart';
 import 'screens/login_screen.dart';
 import 'screens/main_screen.dart';
 import 'services/api_service.dart';
+import 'services/notification_service.dart';
 
 const _fallbackSeed = Color(0xFF5B9BD5);
 
@@ -14,6 +15,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await initializeDateFormatting('pt_BR');
   await ApiService.initBaseUrl();
+  await NotificationService.init();
 
   SystemTheme.fallbackColor = _fallbackSeed;
   await SystemTheme.accentColor.load();

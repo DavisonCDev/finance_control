@@ -10,7 +10,9 @@ async function run(name, fn) {
   const startedAt = Date.now();
   try {
     const result = await fn();
-    console.log(`[scheduler] ${name}: ${JSON.stringify(result)} (${Date.now() - startedAt}ms)`);
+    if (result !== null && result !== undefined) {
+      console.log(`[scheduler] ${name}: ${JSON.stringify(result)} (${Date.now() - startedAt}ms)`);
+    }
   } catch (err) {
     console.error(`[scheduler] ${name} falhou:`, err.message);
   }
@@ -27,6 +29,11 @@ function startScheduler() {
   // 08:00 — varredura de alertas financeiros
   cron.schedule('0 8 * * *', async () => {
     await run('notificações', () => jobs.scanNotifications());
+  }, { timezone: TIMEZONE });
+
+  // A cada minuto — lembretes de transacoes com reminder_at vencido
+  cron.schedule('* * * * *', async () => {
+    await run('lembretes', () => jobs.scanReminders());
   }, { timezone: TIMEZONE });
 
   // 09:00 — insights, assinaturas detectadas e automações do usuário

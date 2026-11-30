@@ -96,7 +96,8 @@ function monthsBetween(startDate, endDate, defaultYears = 5) {
 
 router.put('/:id', async (req, res) => {
   const { id } = req.params;
-  const { account_id, card_id, investment_id, category_id, type, amount, description, frequency, start_date, end_date } = req.body;
+  const body = req.body || {};
+  const { account_id, card_id, investment_id, category_id, type, amount, description, frequency, start_date, end_date, from_date } = body;
 
   try {
     const [rows] = await db.query(
@@ -106,6 +107,74 @@ router.put('/:id', async (req, res) => {
     if (rows.length === 0) return res.status(404).json({ error: 'Recorrência não encontrada.' });
 
     const before = rows[0];
+
+    // Modo cascata ("aplicar nesta e nas futuras"): atualiza os valores da
+    // recorrencia e regera as ocorrencias pendentes a partir de from_date.
+    // Ocorrencias ja pagas nao sao tocadas.
+    if (from_date) {
+      const merged = {
+        account_id: account_id !== undefined ? account_id : before.account_id,
+        card_id: card_id !== undefined ? card_id : before.card_id,
+        investment_id: investment_id !== undefined ? investment_id : before.investment_id,
+        category_id: category_id !== undefined ? category_id : before.category_id,
+        type: type !== undefined ? type : before.type,
+        amount: amount !== undefined ? amount : before.amount,
+        description: description !== undefined ? description : before.description,
+      };
+      const connection = await db.getConnection();
+      try {
+        await connection.beginTransaction();
+        await connection.query(
+          `UPDATE recurring_transactions
+           SET account_id = ?, card_id = ?, investment_id = ?, category_id = ?, type = ?, amount = ?, description = ?
+           WHERE id = ?`,
+          [merged.card_id ? null : merged.account_id, merged.card_id || null,
+           merged.investment_id, merged.category_id, merged.type, merged.amount,
+           merged.description, id]
+        );
+        const [pending] = await connection.query(
+          `SELECT id FROM transactions
+           WHERE recurring_id = ? AND user_id = ? AND deleted_at IS NULL
+             AND is_paid = FALSE AND date >= ?`,
+          [id, req.userId, String(from_date).slice(0, 10)]
+        );
+        for (const t of pending) {
+          await ledger.deleteTransaction(connection, req.userId, t.id);
+        }
+        await connection.query(
+          'UPDATE recurring_transactions SET next_date = ? WHERE id = ?',
+          [String(from_date).slice(0, 10), id]
+        );
+        const [[rec]] = await connection.query(
+          'SELECT * FROM recurring_transactions WHERE id = ?', [id]);
+        const generated = await generateUpTo(connection, req.userId, rec, horizonDate());
+        // Previsoes: reajusta contribuicao quando valor/categoria mudaram.
+        try {
+          const oldMonths = monthsBetween(before.start_date, before.end_date);
+          const newMonths = monthsBetween(rec.start_date, rec.end_date);
+          if (before.type === 'expense' && !before.card_id) {
+            for (const m of oldMonths) {
+              await ensureBudget(req.userId, before.category_id, m, -Number(before.amount), connection);
+            }
+          }
+          if (merged.type === 'expense' && !merged.card_id) {
+            for (const m of newMonths) {
+              await ensureBudget(req.userId, merged.category_id, m, Number(merged.amount), connection);
+            }
+          }
+        } catch (budgetErr) {
+          // Nao impede a cascata.
+        }
+        await connection.commit();
+        res.json({ ...rec, regenerated: generated, removed_pending: pending.length });
+      } catch (err) {
+        await connection.rollback();
+        throw err;
+      } finally {
+        connection.release();
+      }
+      return;
+    }
     const oldMonths = monthsBetween(before.start_date, before.end_date);
     const newMonths = monthsBetween(start_date, end_date);
 

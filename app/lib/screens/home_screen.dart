@@ -3,7 +3,9 @@ import 'package:fl_chart/fl_chart.dart';
 import '../models/account.dart';
 import '../models/transaction.dart';
 import '../services/api_service.dart';
+import '../services/notification_service.dart';
 import 'new_transaction_screen.dart';
+import 'notifications_screen.dart';
 import 'login_screen.dart';
 import '../utils/formatters.dart';
 
@@ -166,6 +168,26 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         centerTitle: true,
         actions: [
+          // Sino com badge de não lidas -> central de notificações.
+          ValueListenableBuilder<int>(
+            valueListenable: NotificationService.unreadCount,
+            builder: (context, count, _) => IconButton(
+              tooltip: 'Notificações',
+              icon: Badge(
+                isLabelVisible: count > 0,
+                label: Text('$count'),
+                child: const Icon(Icons.notifications_outlined),
+              ),
+              onPressed: () async {
+                await Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const NotificationsScreen(),
+                  ),
+                );
+                NotificationService.refreshNow();
+              },
+            ),
+          ),
           IconButton(icon: const Icon(Icons.logout), onPressed: () async {
             await ApiService.removeToken();
             if (context.mounted) {

@@ -154,6 +154,7 @@ async function createTransaction(conn, userId, payload) {
     classification = null,
     pc_reference = null,
     item = null,
+    reminder_at = null,
   } = payload;
 
   const normalizedAccrual = accrual_date || date;
@@ -187,8 +188,8 @@ async function createTransaction(conn, userId, payload) {
        installment_id, installment_number, recurring_id, goal_id, investment_id, debt_id,
        import_hash, client_uuid, source, is_refund,
        accrual_date, payment_date, is_paid, payment_method, cost_center_id, contact_id,
-       classification, pc_reference, item
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       classification, pc_reference, item, reminder_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       userId, account_id, category_id, card_id, invoice?.id || null, type, amount, date, time,
       description, notes, family_id, person_id || userId, location, latitude, longitude, currency,
@@ -196,7 +197,7 @@ async function createTransaction(conn, userId, payload) {
       installment_id, installment_number, recurring_id, goal_id, investment_id, debt_id,
       import_hash, client_uuid, source, is_refund ? 1 : 0,
       normalizedAccrual, normalizedPayment, normalizedPaid, payment_method, cost_center_id, contact_id,
-      classification, pc_reference, item,
+      classification, pc_reference, item, reminder_at,
     ]
   );
 
@@ -324,6 +325,8 @@ async function updateTransaction(conn, userId, transactionId, payload) {
     classification: pick(payload.classification, before.classification),
     pc_reference: pick(payload.pc_reference, before.pc_reference),
     item: pick(payload.item, before.item),
+    // Lembrete: undefined preserva, null limpa.
+    reminder_at: pick(payload.reminder_at, before.reminder_at),
   };
 
   let invoiceId = before.invoice_id;
@@ -340,7 +343,7 @@ async function updateTransaction(conn, userId, transactionId, payload) {
        date = ?, time = ?, description = ?, notes = ?, family_id = ?, person_id = ?,
        location = ?, currency = ?, status = ?, transfer_account_id = ?, goal_id = ?, is_refund = ?,
        accrual_date = ?, payment_date = ?, is_paid = ?, payment_method = ?, cost_center_id = ?, contact_id = ?,
-       classification = ?, pc_reference = ?, item = ?
+       classification = ?, pc_reference = ?, item = ?, reminder_at = ?
      WHERE id = ? AND user_id = ?`,
     [
       merged.account_id, merged.category_id, merged.card_id, invoiceId, merged.type, merged.amount,
@@ -349,7 +352,7 @@ async function updateTransaction(conn, userId, transactionId, payload) {
       merged.is_refund ? 1 : 0,
       merged.accrual_date, merged.payment_date, merged.is_paid, merged.payment_method,
       merged.cost_center_id, merged.contact_id,
-      merged.classification, merged.pc_reference, merged.item,
+      merged.classification, merged.pc_reference, merged.item, merged.reminder_at,
       transactionId, userId,
     ]
   );

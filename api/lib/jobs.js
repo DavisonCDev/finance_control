@@ -730,11 +730,42 @@ function nextRunFor(automation) {
   return next;
 }
 
+// Lembretes de transacoes: dispara notificacao quando reminder_at vence.
+// Roda a cada minuto; o dedupe garante uma unica notificacao por lembrete.
+async function scanReminders(userId = null) {
+  const filter = userFilter(userId, 't.user_id');
+  const [rows] = await db.query(
+    `SELECT t.id, t.user_id, t.type, t.amount, t.description, t.date, t.reminder_at
+     FROM transactions t
+     WHERE t.reminder_at IS NOT NULL AND t.reminder_at <= NOW()
+       AND t.is_paid = FALSE AND t.status <> 'cancelled' AND t.deleted_at IS NULL${filter.sql}`,
+    filter.params
+  );
+  let created = 0;
+  for (const tx of rows) {
+    const money = Number(tx.amount).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+    const id = await notify({
+      userId: tx.user_id,
+      type: 'bill_due',
+      title: `Lembrete: ${tx.description || 'lançamento'}`,
+      message: `${tx.type === 'income' ? 'Receita' : tx.type === 'transfer' ? 'Transferência' : 'Despesa'} de ${money} em ${String(tx.date).slice(0, 10)}.`,
+      severity: 'warning',
+      entity: 'transaction',
+      entityId: tx.id,
+      dedupeKey: `reminder:txn:${tx.id}`,
+    });
+    if (id) created++;
+  }
+  // Sem disparos: devolve null para o scheduler nao poluir o log a cada minuto.
+  return created ? { reminders: created } : null;
+}
+
 module.exports = {
   runDueRecurring,
   closeDueInvoices,
   markDueInstallments,
   scanNotifications,
+  scanReminders,
   detectSubscriptions,
   generateInsights,
   forecastMonthEnd,
