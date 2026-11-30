@@ -51,6 +51,13 @@ class NotificationService {
           .resolvePlatformSpecificImplementation<
               AndroidFlutterLocalNotificationsPlugin>()
           ?.requestNotificationsPermission();
+      // Windows: detecta se o app foi aberto por uma notificação. Também
+      // evita o crash de AOT "illegal cid" do plugin (issue #2615), que
+      // ocorre quando esse método nunca é chamado.
+      await _plugin
+          .resolvePlatformSpecificImplementation<
+              FlutterLocalNotificationsWindows>()
+          ?.getNotificationAppLaunchDetails();
     } catch (_) {
       // Plataforma sem suporte: apenas o badge/in-app funcionam.
     }

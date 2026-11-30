@@ -47,6 +47,11 @@ endfunction()
 
 # Flutter library and tool build rules.
 set(FLUTTER_MANAGED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/flutter")
+# MSVC 14.51 (VS 2026) marcou <experimental/coroutine> como erro; o plugin
+# flutter_local_notifications_windows ainda o utiliza. O define silencia
+# a assertiva ate o plugin migrar para <coroutine> do C++20.
+add_compile_definitions(_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
+
 add_subdirectory(${FLUTTER_MANAGED_DIR})
 
 # Application build; see runner/CMakeLists.txt.
