@@ -31,6 +31,14 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     NotificationService.refreshNow();
   }
 
+  Future<void> _open(Map<String, dynamic> n) async {
+    await _markRead(n);
+    // Notificação ligada a uma transação abre a tela dela.
+    if (n['entity'] == 'transaction' && n['entity_id'] != null) {
+      await NotificationService.onPayload?.call('txn:${n['entity_id']}');
+    }
+  }
+
   Future<void> _markRead(Map<String, dynamic> n) async {
     if (n['read_at'] != null) return;
     await ApiService.put('/notifications/${n['id']}/read', {});
@@ -169,7 +177,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                   shape: BoxShape.circle,
                                 ),
                               ),
-                        onTap: () => _markRead(n),
+                        onTap: () => _open(n),
                       );
                     },
                   ),
