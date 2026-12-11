@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
@@ -20,9 +21,18 @@ class NotificationService {
   static Future<void> Function(String? payload)? onPayload;
 
   static Timer? _pollTimer;
-  static int _lastUnread = -1;
   static bool _initialized = false;
   static bool _tzReady = false;
+
+  /// IDs de notificações já exibidas como toast neste aparelho.
+  /// O read_at é por usuário (compartilhado entre aparelhos), então o
+  /// controle de exibição precisa ser local para todos os dispositivos
+  /// receberem as notificações.
+  static const _shownKey = 'shown_notification_ids';
+  static const _baselineKey = 'notif_baseline_done';
+  static Set<int> _shownIds = {};
+  static bool _shownLoaded = false;
+  static bool _baselineDone = false;
 
   static Future<void> init() async {
     if (_initialized) return;
@@ -91,41 +101,76 @@ class NotificationService {
   static Future<void> _poll() async {
     try {
       if (await ApiService.getToken() == null) return;
-      final res = await ApiService.get('/notifications/unread-count');
+      final res = await ApiService.get('/notifications?limit=10');
       if (res.statusCode != 200) return;
       final data = ApiService.decode(res);
-      final count = data is Map ? (data['unread_count'] as int? ?? 0) : 0;
-
-      if (_lastUnread >= 0 && count > _lastUnread) {
-        await _showNewest(count - _lastUnread);
-      }
-      _lastUnread = count;
-      unreadCount.value = count;
+      unreadCount.value =
+          data is Map ? (data['unread_count'] as int? ?? 0) : 0;
+      await _toastNew(data is Map ? (data['notifications'] as List? ?? []) : []);
     } catch (_) {
       // Rede/API indisponível: tenta de novo no próximo ciclo.
     }
   }
 
-  /// Dispara toast para as notificações mais recentes ainda não lidas.
-  static Future<void> _showNewest(int delta) async {
+  static Future<void> _loadShown() async {
+    if (_shownLoaded) return;
+    _shownLoaded = true;
     try {
-      final res = await ApiService.get(
-        '/notifications?unread=true&limit=${delta.clamp(1, 3)}',
-      );
-      if (res.statusCode != 200) return;
-      final data = ApiService.decode(res);
-      final list = data is Map ? (data['notifications'] as List? ?? []) : [];
-      for (final n in list) {
-        final payload = n['entity'] == 'transaction' && n['entity_id'] != null
-            ? 'txn:${n['entity_id']}'
-            : 'notif:${n['id']}';
-        await showNow(
-          '${n['title'] ?? 'Notificação'}',
-          '${n['message'] ?? ''}',
-          payload: payload,
-        );
-      }
+      final prefs = await SharedPreferences.getInstance();
+      _shownIds = {
+        for (final s in prefs.getStringList(_shownKey) ?? const <String>[])
+          int.tryParse(s) ?? -1,
+      }..remove(-1);
+      _baselineDone = prefs.getBool(_baselineKey) ?? false;
     } catch (_) {}
+  }
+
+  static Future<void> _saveShown() async {
+    try {
+      // Mantém no máximo os 500 IDs mais recentes.
+      final sorted = _shownIds.toList()..sort();
+      final keep = sorted.length > 500
+          ? sorted.sublist(sorted.length - 500)
+          : sorted;
+      _shownIds = keep.toSet();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(
+        _shownKey,
+        keep.map((e) => e.toString()).toList(),
+      );
+      await prefs.setBool(_baselineKey, _baselineDone);
+    } catch (_) {}
+  }
+
+  /// Dispara toast para notificações ainda não exibidas neste aparelho.
+  /// Independe de read_at (que é compartilhado entre aparelhos).
+  static Future<void> _toastNew(List<dynamic> list) async {
+    await _loadShown();
+    final fresh = [
+      for (final n in list)
+        if (n is Map && !_shownIds.contains(n['id'])) n,
+    ];
+    // Primeira consulta do aparelho: registra como base sem tostar o histórico.
+    if (!_baselineDone) {
+      _baselineDone = true;
+      _shownIds.addAll(fresh.map((n) => n['id'] as int));
+      await _saveShown();
+      return;
+    }
+    if (fresh.isEmpty) return;
+    // Vem DESC: exibe no máximo 3, da mais antiga para a mais nova.
+    for (final n in fresh.take(3).toList().reversed) {
+      final payload = n['entity'] == 'transaction' && n['entity_id'] != null
+          ? 'txn:${n['entity_id']}'
+          : 'notif:${n['id']}';
+      await showNow(
+        '${n['title'] ?? 'Notificação'}',
+        '${n['message'] ?? ''}',
+        payload: payload,
+      );
+    }
+    _shownIds.addAll(fresh.map((n) => n['id'] as int));
+    await _saveShown();
   }
 
   static Future<void> showNow(
