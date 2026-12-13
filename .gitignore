@@ -36,3 +36,13 @@ key_sheets_extract.json
 nul
 spreadsheet_content.json
 spreadsheet_summary.json
+
+
+# Devin / agent working files
+DEVIN/
+AGENTS.md
+CLAUDE.md
+.devin/
+_dev.log
+nul
+itau_extrato*.pdf
